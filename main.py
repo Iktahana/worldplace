@@ -5,15 +5,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import PlainTextResponse
 from starlette.responses import JSONResponse
 
-from src import place, api
+from src import place, api, model
 from src.api import block
-from src.db.mongodb import connect_to_mongodb, close_mongodb_connection
-
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    await connect_to_mongodb()
-    yield
-    await close_mongodb_connection()
 
 DEFAULT_ORIGINS = [
     "http://localhost:63342",
@@ -30,7 +23,7 @@ app = FastAPI(
     redoc_url="/docs",
     title="Place API",
     description="API for managing geographic blocks",
-    lifespan=lifespan,
+    # lifespan=lifespan,
 )
 
 # ★ 一律啟用 CORS（不要綁 app.debug）
@@ -48,11 +41,10 @@ async def root_index():
     return {"message": "Hello World"}
 
 @app.get("/config", response_class=PlainTextResponse)
-async def get_googlemap_key():
+async def get_config():
     return JSONResponse({
-        # "GOOGLEMAP_APIKEY": os.environ.get("GOOGLEMAP_APIKEY"),
-        "STEP": place.__STEP__,
-        "SCALE": place.__SCALE__,
+        "STEP": model.__STEP__,
+        "BLOCKS_MAXIMUM": api.__GET_BLOCKS_MAXIMUM__,
         "allowed_colors": api.__ALLOWED_COLORS__,
     })
 

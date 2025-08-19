@@ -1,6 +1,7 @@
 from src.db.mongodb import Mongo
 from src.model.block import *
 
+from src.model import __X_MAX__, __Y_MAX__, __STEP__
 
 def find_block_xy(latitude: float, longitude: float) -> Tuple[int, int]:
     """
@@ -15,7 +16,7 @@ def get_a_block(x: int, y: int, db_obj: Mongo) -> BlockModel:
     """
     Build a BlockModel from the index.
     """
-    if not (0 <= x < X_MAX and 0 <= y < Y_MAX):
+    if not (0 <= x < __X_MAX__ and 0 <= y < __Y_MAX__):
         raise ValueError("x or y outside the legal index range.")
 
     _db = db_obj.connect_to_mongodb()
@@ -37,7 +38,7 @@ def get_blocks_in_range(point_a: tuple[int, int], point_b: tuple[int, int], db_o
     x_min, x_max = sorted((x1, x2))
     y_min, y_max = sorted((y1, y2))
 
-    if not (0 <= x_min < X_MAX and 0 <= x_max < X_MAX and 0 <= y_min < Y_MAX and 0 <= y_max < Y_MAX):
+    if not (0 <= x_min < __X_MAX__ and 0 <= x_max < __X_MAX__ and 0 <= y_min < __Y_MAX__ and 0 <= y_max < __Y_MAX__):
         raise ValueError("x or y outside the legal index range.")
 
     _db = db_obj.connect_to_mongodb()
@@ -112,30 +113,30 @@ def find_blocks_in_area(west: float, north: float, east: float, south: float, ma
         return []
 
     # y 範囲
-    y_start = floor((90.0 - n_real) / STEP)
-    y_start = max(0, min(Y_MAX - 1, y_start))
-    y_end = floor((90.0 - (s_real + EPS)) / STEP)
-    y_end = max(0, min(Y_MAX - 1, y_end))
+    y_start = floor((90.0 - n_real) / __STEP__)
+    y_start = max(0, min(__Y_MAX__ - 1, y_start))
+    y_end = floor((90.0 - (s_real + EPS)) / __STEP__)
+    y_end = max(0, min(__Y_MAX__ - 1, y_end))
     if y_start > y_end:
         return []
 
     # x 範囲
     def _x_ranges(w0: float, e0: float) -> List[tuple[int, int]]:
         if w0 == e0:
-            return [(0, X_MAX - 1)]
+            return [(0, __X_MAX__ - 1)]
         if w0 < e0:
-            xs = floor(w0 / STEP)
-            xe = floor((e0 - EPS) / STEP)
-            xs = max(0, min(X_MAX - 1, xs))
-            xe = max(0, min(X_MAX - 1, xe))
+            xs = floor(w0 / __STEP__)
+            xe = floor((e0 - EPS) / __STEP__)
+            xs = max(0, min(__X_MAX__ - 1, xs))
+            xe = max(0, min(__X_MAX__ - 1, xe))
             if xs > xe:
                 return []
             return [(xs, xe)]
         else:
-            r1 = (floor(w0 / STEP), X_MAX - 1)
-            r2 = (0, floor((e0 - EPS) / STEP))
-            r1 = (max(0, min(X_MAX - 1, r1[0])), max(0, min(X_MAX - 1, r1[1])))
-            r2 = (max(0, min(X_MAX - 1, r2[0])), max(0, min(X_MAX - 1, r2[1])))
+            r1 = (floor(w0 / __STEP__), __X_MAX__ - 1)
+            r2 = (0, floor((e0 - EPS) / __STEP__))
+            r1 = (max(0, min(__X_MAX__ - 1, r1[0])), max(0, min(__X_MAX__ - 1, r1[1])))
+            r2 = (max(0, min(__X_MAX__ - 1, r2[0])), max(0, min(__X_MAX__ - 1, r2[1])))
             out: List[tuple[int, int]] = []
             if r1[0] <= r1[1]:
                 out.append(r1)

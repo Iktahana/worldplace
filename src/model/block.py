@@ -6,13 +6,7 @@ from typing import Any, Optional, Tuple, List
 
 from pydantic import BaseModel, Field
 
-# ======================
-# 基本パラメータ
-# ======================
-STEP: float = 1e-4  # 0.0001° (= 360° / 3,600,000)
-X_MAX: int = int(round(360.0 / STEP))  # 3,600,000
-Y_MAX: int = int(round(180.0 / STEP))  # 1,800,000
-EPS: float = 1e-12  # 半開区間の右/下境界除外用
+from src.model import __X_MAX__, __Y_MAX__, __STEP__
 
 # ======================
 # 角度正規化ユーティリティ
@@ -52,22 +46,22 @@ def xy_from_lonlat(lon_deg: float, lat_deg: float) -> Tuple[int, int]:
     """
     経緯 -> 格子インデックス (x,y)。
     原点：本初子午線(0°)×最北帯の左上角（北極点そのものではない）。
-    半開区間：lon∈[x*STEP,(x+1)*STEP)、lat∈(90-(y+1)*STEP, 90-y*STEP]
+    半開区間：lon∈[x*__STEP__,(x+1)*__STEP__)、lat∈(90-(y+1)*__STEP__, 90-y*__STEP__]
     入力：lon∈[-180,180] or [0,360)、lat∈[-90,90] or [0,360)
     """
     # 緯度は実値に
     lat_real = lat_to_real(lat_deg)
     # y：北→南
-    y = floor((90.0 - max(-90.0, min(90.0, lat_real))) / STEP)
+    y = floor((90.0 - max(-90.0, min(90.0, lat_real))) / __STEP__)
     if y < 0:
         y = 0
-    if y >= Y_MAX:
-        y = Y_MAX - 1
+    if y >= __Y_MAX__:
+        y = __Y_MAX__ - 1
     # 経度は 0..360
     lon360 = norm_lon360(lon_deg)
-    x = floor(lon360 / STEP)
-    if x >= X_MAX:
-        x = X_MAX - 1
+    x = floor(lon360 / __STEP__)
+    if x >= __X_MAX__:
+        x = __X_MAX__ - 1
     return int(x), int(y)
 
 def bounds_from_xy_real(x: int, y: int) -> Tuple[Tuple[float, float], Tuple[float, float]]:
@@ -75,12 +69,12 @@ def bounds_from_xy_real(x: int, y: int) -> Tuple[Tuple[float, float], Tuple[floa
     実値境界（lon:[0,360), lat:(-90,90]）を返す。
     lon = [left,right) ／ lat = (south,north]（半開）
     """
-    if not (0 <= x < X_MAX and 0 <= y < Y_MAX):
+    if not (0 <= x < __X_MAX__ and 0 <= y < __Y_MAX__):
         raise ValueError("x 或 y 超出合法索引範圍")
-    left = x * STEP
-    right = (x + 1) * STEP
-    north = 90.0 - y * STEP
-    south = 90.0 - (y + 1) * STEP
+    left = x * __STEP__
+    right = (x + 1) * __STEP__
+    north = 90.0 - y * __STEP__
+    south = 90.0 - (y + 1) * __STEP__
     return (left, right), (south, north)
 
 def bounds_from_xy_360(x: int, y: int) -> Tuple[Tuple[float, float], Tuple[float, float]]:
@@ -140,6 +134,15 @@ class BlockInDB(BaseModel):
     create_time: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     metadata: Optional[BlockMetadata] = None
 
+class BlockModel(BlockInDB):
+    """
+    伝達用拡張。block_id/visible_name_* は x,y から自動導出。
+    """
+    block_id: Optional[str] = None
+    visible_name_dd: Optional[str] = None
+    visible_name_dms: Optional[str] = None
+    metadata: Optional[Any] = None
+
     @property
     def block_id(self) -> str:
         return f"{self._pad7(self.x)}#{self._pad7(self.y)}"
@@ -171,12 +174,3 @@ class BlockInDB(BaseModel):
     @staticmethod
     def _pad7(n: int) -> str:
         return f"{n:07d}"
-
-class BlockModel(BlockInDB):
-    """
-    伝達用拡張。block_id/visible_name_* は x,y から自動導出。
-    """
-    block_id: Optional[str] = None
-    visible_name_dd: Optional[str] = None
-    visible_name_dms: Optional[str] = None
-    metadata: Optional[Any] = None

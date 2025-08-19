@@ -2,164 +2,138 @@
 <html lang="zh">
 <head>
   <meta charset="utf-8"/>
-  <title>MapLibre GL 像素格網（WebMercator）</title>
+  <title>像素格網地圖（編輯視圖）</title>
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <link href="https://unpkg.com/maplibre-gl@3.6.1/dist/maplibre-gl.css" rel="stylesheet"/>
   <style>
     html, body {height:100%;margin:0}
     #map {position:relative;height:100%}
-    .hud{position:absolute;top:10px;left:10px;z-index:10;background:#fff;padding:6px 8px;border-radius:8px;box-shadow:0 2px 8px rgba(0,0,0,.15);font:14px/1.4 system-ui;display:flex;gap:8px;align-items:center}
-    .hud input{width:7em}
   </style>
 </head>
 <body>
 <div id="map"></div>
-<div class="hud">
-  <span>格子大小(px)：<input id="step" type="number" step="1" value="256" /></span>
-  <button id="clearSel">清空選中</button>
-  <button id="listCells">列出可視格</button>
-  <span>縮放：<span id="zoom">-</span></span>
-</div>
 <script src="https://unpkg.com/maplibre-gl@3.6.1/dist/maplibre-gl.js"></script>
 <script>
 // ====== 配置 ======
 const BACKEND_URI = "http://localhost:8000";
-const API_BASE = `${BACKEND_URI}/block`;
-let PIXEL_SIZE = 256;              // 單格像素大小
-let allowed_colors = [];
+let CONFIG = { STEP: 100, BLOCKS_MAXIMUM: 1000000, allowed_colors: [] }; // STEP: 米制長度
 let map;
-let selectedFC = { type:"FeatureCollection", features: [] };
 
-// ====== 投影轉換工具 ======
-function lngLatToPixel(lng, lat, zoom){
-  const scale = 256 * Math.pow(2, zoom);
-  const x = (lng + 180) / 360 * scale;
-  const sinLat = Math.sin(lat * Math.PI / 180);
-  const y = (0.5 - Math.log((1+sinLat)/(1-sinLat))/(4*Math.PI)) * scale;
-  return {x,y};
+// ====== API ======
+async function loadConfig(){
+  try {
+    const res = await fetch(`${BACKEND_URI}/config`);
+    if(!res.ok) throw new Error("HTTP " + res.status);
+    CONFIG = await res.json();
+    CONFIG.STEP = Number(CONFIG.STEP) || 100;
+    CONFIG.BLOCKS_MAXIMUM = Number(CONFIG.BLOCKS_MAXIMUM) || 1000000;
+    // 如果 STEP 小於 1，認為是度數，轉換為米 (1度 ≈ 111000米)
+    if(CONFIG.STEP < 1){
+      CONFIG.STEP = CONFIG.STEP * 111000;
+    }
+    console.log("配置已載入:", CONFIG);
+  } catch(err){
+    console.error("讀取配置失敗，使用預設", err);
+  }
 }
 
-function pixelToLngLat(x, y, zoom){
-  const scale = 256 * Math.pow(2, zoom);
-  const lng = x / scale * 360 - 180;
-  const n = Math.PI - 2 * Math.PI * y / scale;
-  const lat = (180 / Math.PI) * Math.atan(0.5*(Math.exp(n)-Math.exp(-n)));
+// ====== WebMercator 轉換 ======
+function lngLatToMeters(lng, lat){
+  const x = lng * 20037508.34 / 180;
+  let y = Math.log(Math.tan((90+lat) * Math.PI/360)) / (Math.PI/180);
+  y = y * 20037508.34 / 180;
+  return {x,y};
+}
+function metersToLngLat(x, y){
+  const lng = (x / 20037508.34) * 180;
+  let lat = (y / 20037508.34) * 180;
+  lat = 180/Math.PI * (2*Math.atan(Math.exp(lat * Math.PI/180)) - Math.PI/2);
   return {lng,lat};
 }
 
-// ====== API ======
-async function apiRange(x1, y1, x2, y2){
-  const p = new URLSearchParams({ x1: String(x1), y1: String(y1), x2: String(x2), y2: String(y2) });
-  const r = await fetch(`${API_BASE}/range?${p.toString()}`);
-  if(!r.ok) throw new Error(`range failed ${r.status}`);
-  return r.json();
-}
-async function apiPlace(block_id, metadata){
-  const r = await fetch(`${API_BASE}/place?block_id=${encodeURIComponent(block_id)}`, {
-    method:"POST",
-    headers:{"Content-Type":"application/json"},
-    body:JSON.stringify(metadata)
-  });
-  if(!r.ok) throw new Error(`place failed ${r.status}`);
-  return r.json();
+// ====== 工具：生成正方格子 ======
+function generateGrid(bounds, stepMeters){
+  const features = [];
+  const sw = lngLatToMeters(bounds.getWest(), bounds.getSouth());
+  const ne = lngLatToMeters(bounds.getEast(), bounds.getNorth());
+
+  const nx = Math.ceil((ne.x - sw.x) / stepMeters);
+  const ny = Math.ceil((ne.y - sw.y) / stepMeters);
+  const maxCells = Math.floor((CONFIG.BLOCKS_MAXIMUM || 1000000) / 2);
+
+  if(nx * ny > maxCells){
+    console.warn(`格子數超過上限(${maxCells})，停止繪製`);
+    return { type:"FeatureCollection", features: [] };
+  }
+
+  for(let x = sw.x; x < ne.x; x += stepMeters){
+    for(let y = sw.y; y < ne.y; y += stepMeters){
+      const p1 = metersToLngLat(x, y);
+      const p2 = metersToLngLat(x, y + stepMeters);
+      const p3 = metersToLngLat(x + stepMeters, y + stepMeters);
+      const p4 = metersToLngLat(x + stepMeters, y);
+      const poly = {
+        type: "Feature",
+        properties: {},
+        geometry: {
+          type: "Polygon",
+          coordinates: [[
+            [p1.lng, p1.lat],
+            [p2.lng, p2.lat],
+            [p3.lng, p3.lat],
+            [p4.lng, p4.lat],
+            [p1.lng, p1.lat]
+          ]]
+        }
+      };
+      features.push(poly);
+    }
+  }
+  return { type:"FeatureCollection", features };
 }
 
-// ====== 格網工具 ======
-function coordToIndex(lng, lat, zoom){
-  const {x,y} = lngLatToPixel(lng,lat,zoom);
-  return {
-    ix: Math.floor(x/PIXEL_SIZE),
-    iy: Math.floor(y/PIXEL_SIZE)
-  };
-}
-function toBlockId(ix,iy){ return `${ix}#${iy}`; }
-
-function cellBounds(ix, iy, zoom){
-  const x1 = ix*PIXEL_SIZE;
-  const y1 = iy*PIXEL_SIZE;
-  const x2 = (ix+1)*PIXEL_SIZE;
-  const y2 = (iy+1)*PIXEL_SIZE;
-  const sw = pixelToLngLat(x1,y2,zoom);
-  const ne = pixelToLngLat(x2,y1,zoom);
-  return {west:sw.lng, south:sw.lat, east:ne.lng, north:ne.lat};
-}
-
-// ====== 轉 GeoJSON Feature ======
-function recordsToFeatures(records, zoom){
-  return records.map(it=>{
-    const {ix,iy} = it;
-    const b = cellBounds(ix,iy,zoom);
-    let color = it.metadata?.color || null;
-    return {
-      type:"Feature",
-      properties:{ color },
-      geometry:{ type:"Polygon", coordinates:[[
-        [b.west,b.south],[b.west,b.north],[b.east,b.north],[b.east,b.south],[b.west,b.south]
-      ]]}
-    };
-  });
-}
-
-// ====== 初始化 ======
+// ====== 地圖初始化 ======
 function init(){
   map = new maplibregl.Map({
     container:"map",
     style:{
       version:8,
-      sources:{ osm:{ type:"raster", tiles:["https://tile.openstreetmap.org/{z}/{x}/{y}.png"], tileSize:256, attribution:"© OpenStreetMap contributors" } },
+      sources:{
+        osm:{ type:"raster", tiles:["https://tile.openstreetmap.org/{z}/{x}/{y}.png"], tileSize:256 }
+      },
       layers:[ { id:"osm", type:"raster", source:"osm" } ]
     },
-    center:[139.767125,35.681236], zoom:15
+    center:[139.767125,35.681236],
+    zoom:15
   });
 
   map.on("load",()=>{
-    map.addSource("selected-cells",{type:"geojson",data:selectedFC});
-    map.addLayer({id:"selected-fill",type:"fill",source:"selected-cells",paint:{
-      "fill-color":["case",["has","color"],["get","color"],"rgba(0,0,0,0)"],
-      "fill-opacity":0.5}});
-    map.addLayer({id:"selected-outline",type:"line",source:"selected-cells",paint:{
-      "line-color":"#ff3344","line-width":1}});
-
-    const zoomBadge=document.getElementById("zoom");
-    const updateZoom=()=>{zoomBadge.textContent=map.getZoom().toFixed(2);};
-    updateZoom();
-    map.on("zoom",updateZoom);
-
-    document.getElementById("step").addEventListener("change",()=>{
-      PIXEL_SIZE=Math.max(1,parseInt(step.value)||PIXEL_SIZE);
-    });
-    document.getElementById("clearSel").addEventListener("click",()=>{
-      selectedFC={type:"FeatureCollection",features:[]};
-      map.getSource("selected-cells").setData(selectedFC);
+    map.addSource("grid-cells",{ type:"geojson", data:{ type:"FeatureCollection", features: [] } });
+    map.addLayer({
+      id:"grid-outline",
+      type:"line",
+      source:"grid-cells",
+      paint:{ "line-color":"#888", "line-width":0.5 }
     });
 
-    // 列出可視區格子
-    document.getElementById("listCells").addEventListener("click",async()=>{
-      const b=map.getBounds();
-      const zoom=map.getZoom();
-      const sw=coordToIndex(b.getWest(),b.getSouth(),zoom);
-      const ne=coordToIndex(b.getEast(),b.getNorth(),zoom);
-      try{
-        const records=await apiRange(sw.ix,sw.iy,ne.ix,ne.iy);
-        selectedFC={type:"FeatureCollection",features:recordsToFeatures(records,zoom)};
-        map.getSource("selected-cells").setData(selectedFC);
-      }catch(err){console.error("API 調用失敗",err);}
-    });
-
-    // 點擊放置格子
-    map.on("click",async e=>{
-      const zoom=map.getZoom();
-      const {ix,iy}=coordToIndex(e.lngLat.lng,e.lngLat.lat,zoom);
-      const block_id=toBlockId(ix,iy);
-      const color=allowed_colors[0]||"#ff3344";
-      try{
-        const saved=await apiPlace(block_id,{author:"frontend",color,ix,iy});
-        console.log("place 已送出",block_id,saved);
-      }catch(err){console.error("place error",err);}
-    });
+    updateGrid();
+    map.on("moveend", updateGrid);
+    map.on("zoomend", updateGrid);
   });
 }
-init();
+
+function updateGrid(){
+  const bounds = map.getBounds();
+  const stepMeters = CONFIG.STEP || 100;
+  const gridFC = generateGrid(bounds, stepMeters);
+  map.getSource("grid-cells").setData(gridFC);
+}
+
+// ====== 啟動 ======
+(async ()=>{
+  await loadConfig();
+  init();
+})();
 </script>
 </body>
 </html>
