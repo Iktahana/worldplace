@@ -41,47 +41,16 @@ async function loadConfig(){
   }catch(err){ console.warn("讀取 /config 失敗，使用預設", err); }
 }
 
-// ====== Mercator 轉換與格網計算（米制正方） ======
-const R = 6378137;
-const PI = Math.PI;
-function metersPerDegLat(){ return PI * R / 180; }
-function stepMeters(){ return STEP * metersPerDegLat(); }
-function lngToX(lng){ return R * (lng * PI/180); }
-function latToY(lat){ return R * Math.log(Math.tan(PI/4 + (lat*PI/180)/2)); }
-function xToLng(x){ return (x / R) * 180/PI; }
-function yToLat(y){ return (2*Math.atan(Math.exp(y/R)) - PI/2) * 180/PI; }
-
-function cellBounds(lng, lat){
-  const sm = stepMeters();
-  const x = lngToX(lng);
-  const y = latToY(lat);
-  const half = PI*R; // wrap
-  const westM  = Math.floor((x + half) / sm) * sm - half;
-  const southM = Math.floor((y + half) / sm) * sm - half;
-  const eastM  = westM + sm;
-  const northM = southM + sm;
-  return { west: xToLng(westM), east: xToLng(eastM), south: yToLat(southM), north: yToLat(northM) };
-}
-
-function boundsToPolygon(b, color){
-  return {
-    type:"Feature",
-    properties:{ color: color || "#ff3344" },
-    geometry:{ type:"Polygon", coordinates:[[
-      [b.west, b.south], [b.west, b.north], [b.east, b.north], [b.east, b.south], [b.west, b.south]
-    ]]}
-  };
-}
-
-// ====== 索引與 block_id（與後端一致） ======
-function coordToIndex(v){ return Math.floor(v / STEP); }
-function pad5(n){ const s = Math.abs(n).toString().padStart(5,'0'); return (n<0?'-':'') + s; }
-function toBlockId(ix, iy){ return `${pad5(ix)}#${pad5(iy)}`; }
-function blockIdFromBounds(b){ const ix = coordToIndex(b.west); const iy = coordToIndex(b.south); return toBlockId(ix, iy); }
-
 // ====== 後端 API ======
+async function apiRange(x1, y1, x2, y2){
+  const p = new URLSearchParams({ x1: String(x1), y1: String(y1), x2: String(x2), y2: String(y2) });
+  const r = await fetch(`${API_BASE}/range?${p.toString()}`);
+  if(!r.ok) throw new Error(`range failed ${r.status}`);
+  return r.json();
+}
+
 async function apiPlace(block_id, metadata){
-  const r = await fetch(`${API_BASE}/place?block_id=${encodeURIComponent(block_id)}`,{
+  const r = await fetch(`${API_BASE}/place?block_id=${encodeURIComponent(block_id)}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(metadata)
@@ -89,11 +58,36 @@ async function apiPlace(block_id, metadata){
   if(!r.ok) throw new Error(`place failed ${r.status}`);
   return r.json();
 }
-async function apiRange(x1, y1, x2, y2){
-  const p = new URLSearchParams({ x1: String(x1), y1: String(y1), x2: String(x2), y2: String(y2) });
-  const r = await fetch(`${API_BASE}/range?${p.toString()}`);
-  if(!r.ok) throw new Error(`range failed ${r.status}`);
-  return r.json();
+
+// ====== 工具 ======
+function coordToIndex(v){ return Math.floor(v / STEP); }
+function toBlockId(ix, iy){ return `${ix}#${iy}`; }
+
+function cellBounds(lng, lat){
+  const ix = coordToIndex(lng);
+  const iy = coordToIndex(lat);
+  return { ix, iy };
+}
+
+// ====== 將 API 返回數據轉為 GeoJSON Feature ======
+function recordsToFeatures(records){
+  return records.map(it => {
+    const west  = it.lon ? it.lon[0] : it.west ?? it.x1;
+    const east  = it.lon ? it.lon[1] : it.east ?? it.x2;
+    const south = it.lat ? it.lat[0] : it.south ?? it.y1;
+    const north = it.lat ? it.lat[1] : it.north ?? it.y2;
+    let color = null;
+    if(it.metadata && it.metadata.color){
+      color = it.metadata.color;
+    }
+    return {
+      type:"Feature",
+      properties:{ color },
+      geometry:{ type:"Polygon", coordinates:[[
+        [west, south], [west, north], [east, north], [east, south], [west, south]
+      ]] }
+    };
+  });
 }
 
 // ====== 地圖初始化與互動 ======
@@ -105,7 +99,7 @@ function init(){
       sources:{ osm:{ type:"raster", tiles:["https://tile.openstreetmap.org/{z}/{x}/{y}.png"], tileSize:256, attribution:"© OpenStreetMap contributors" } },
       layers:[ { id:"osm", type:"raster", source:"osm" } ]
     },
-    center:[139.767125, 35.681236], zoom:5
+    center:[139.767125, 35.681236], zoom:15
   });
 
   try{ map.setProjection({name:"globe"}); }catch(e){ console.warn("globe 投影不可用，使用墨卡托"); }
@@ -115,7 +109,10 @@ function init(){
     map.addLayer({ id:"hover-outline", type:"line", source:"hover-cell", paint:{ "line-color":"#0077ff", "line-width":2 } });
 
     map.addSource("selected-cells", { type:"geojson", data: selectedFC });
-    map.addLayer({ id:"selected-fill", type:"fill", source:"selected-cells", paint:{ "fill-color":["get","color"], "fill-opacity":0.24 } });
+    map.addLayer({ id:"selected-fill", type:"fill", source:"selected-cells", paint:{
+      "fill-color":["case", ["has","color"],["get","color"], "rgba(0,0,0,0)"],
+      "fill-opacity":0.5
+    }});
     map.addLayer({ id:"selected-outline", type:"line", source:"selected-cells", paint:{ "line-color":"#ff3344", "line-width":1 } });
 
     const zoomBadge = document.getElementById("zoom");
@@ -130,41 +127,36 @@ function init(){
       map.getSource("selected-cells").setData(selectedFC);
     });
 
+    // 列出可視區域
     document.getElementById("listCells").addEventListener("click", async ()=>{
       const b = map.getBounds();
-      const x1 = b.getWest(), y1 = b.getSouth(), x2 = b.getEast(), y2 = b.getNorth();
+      const x1 = b.getWest();
+      const y1 = b.getSouth();
+      const x2 = b.getEast();
+      const y2 = b.getNorth();
+      console.log("當前可視範圍：", { x1, y1, x2, y2 });
       try{
-        const list = await apiRange(x1, y1, x2, y2);
-        console.log("range blocks", list.length, list);
-        const next = { type: "FeatureCollection", features: [] };
-        for(const it of list){
-          const poly = boundsToPolygon(
-            { west: it.lon[0], east: it.lon[1], south: it.lat[0], north: it.lat[1] },
-            (it.metadata && it.metadata.color) || "#ff3344"
-          );
-          next.features.push(poly);
-        }
-        selectedFC = next;
+        const records = await apiRange(x1, y1, x2, y2);
+        console.log("API 返回數據：", records);
+        selectedFC = { type:"FeatureCollection", features: recordsToFeatures(records) };
         map.getSource("selected-cells").setData(selectedFC);
-      }catch(err){ console.error("range error", err); }
+      }catch(err){
+        console.error("API 調用失敗", err);
+      }
     });
 
-    map.on("mousemove", e=>{
-      const b = cellBounds(e.lngLat.lng, e.lngLat.lat);
-      map.getSource("hover-cell").setData({ type:"FeatureCollection", features:[ boundsToPolygon(b, "#0077ff") ] });
-    });
-
+    // 點擊地圖時，調用 place API
     map.on("click", async e=>{
-      const b = cellBounds(e.lngLat.lng, e.lngLat.lat);
-      const block_id = blockIdFromBounds(b);
+      const ix = coordToIndex(e.lngLat.lng);
+      const iy = coordToIndex(e.lngLat.lat);
+      const block_id = toBlockId(ix, iy);
       const color = allowed_colors[0] || "#ff3344";
       try{
         const saved = await apiPlace(block_id, { author: "frontend", color });
-        const fillColor = (saved && saved.metadata && saved.metadata.color) ? saved.metadata.color : color;
-        selectedFC.features.push(boundsToPolygon(b, fillColor));
-        map.getSource("selected-cells").setData(selectedFC);
-        console.log("placed", block_id, saved);
-      }catch(err){ console.error("place error", err); }
+        console.log("place 已送出", block_id, saved);
+      }catch(err){
+        console.error("place error", err);
+      }
     });
   });
 }

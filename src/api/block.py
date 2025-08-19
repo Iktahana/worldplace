@@ -39,10 +39,10 @@ async def get_a_block(block_id: str):
                 }
             })
 async def get_blocks_in_range(
-        x1: float = Query(0.0001, description="The upper latitude limit, for example: 0.0001"),
-        y1: float = Query(0.0001, description="The upper latitude limit, for example: 0.0001"),
-        x2: float = Query(0.0005, description="The upper latitude limit, for example: 0.0005"),
-        y2: float = Query(0.0005, description="The upper latitude limit, for example: 0.0005")):
+        x1: float = Query(0.0001, description="West, for example: 0.0001"),
+        y1: float = Query(0.0001, description="North, for example: 0.0001"),
+        x2: float = Query(0.0005, description="East, for example: 0.0005"),
+        y2: float = Query(0.0005, description="South, for example: 0.0005")):
     """
     Return all blocks within a square coordinate range.
 
