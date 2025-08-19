@@ -1,216 +1,173 @@
-"""
-This file defines a latitude system based on latitude and longitude.
-The minimum unit is 0.0001 degrees × 0.0001 degrees.
-Take the upper left corner as the origin (0,0), and the longitude
- is increasing to the right and the latitude is increasing to the bottom.
-Near the equator, each small square has a side length of about 11.132 meters
- and an area of about 124 square meters.
-Since the earth is a sphere, the distance in the longitude direction
- will shrink with latitude, and the actual grid area will vary depending on location.
-
-# Block number
- The coordinate number consists of 2 ints with a maximum of 5 digits, which is actually x10000 times the coordinate of the block origin (top left corner)
- For example
- (10000, 10000) means E1.0000, W1.0000
-(1, 1) means E0.0001, W0.0001
-
-The function "get_block" will return (y1, y2), (x1, x2) of the block
-"""
-import random
-from datetime import datetime, timezone
-from typing import List
-
-from src import place
-from src.db.block_repository import BlockRepository
-from src.model.block import BlockModel, BlockMetadata, BlockInDB
-from src.place.__init__ import *
+from src.db.mongodb import Mongo
+from src.model.block import *
 
 
-def format_dd(lat: float, lon: float) -> str:
-    """outputInDecimalDegreesFormat"""
-    return f"Lat {lat:.4f}°, Lon {lon:.4f}°"
-
-
-def format_dms(lat: float, lon: float) -> str:
-    """outputInDegreesAndSecondsFormat"""
-
-    def to_dms(value: float, is_lat: bool):
-        deg = int(abs(value))
-        minutes_full = (abs(value) - deg) * 60
-        minutes = int(minutes_full)
-        seconds = (minutes_full - minutes) * 60
-        hemi = (
-            "N" if (is_lat and value >= 0) else
-            "S" if is_lat else
-            "E" if value >= 0 else "W"
-        )
-        return f"{deg}°{minutes}′{seconds:.2f}″{hemi}"
-
-    return f"{to_dms(lat, True)}, {to_dms(lon, False)}"
-
-
-def to_block_id(ix: int, iy: int):
-    """Convert block coordinates to a block ID string with fixed width
-
-    Args:
-        ix: X coordinate index
-        iy: Y coordinate index
-
-    Returns:
-        str: Block ID in format "ix#iy" with fixed width digits
+def find_block_xy(latitude: float, longitude: float) -> Tuple[int, int]:
     """
-    if not isinstance(ix, int) or not isinstance(iy, int):
-        raise TypeError(f"ix and iy must be integers")
-    # 動態計算需要的位數
-    digits = len(str(place.__SCALE__))
-    return f"{ix:0{digits}d}#{iy:0{digits}d}"
-
-
-def to_block_index(block_id: str) -> (int, int):
-    """Convert a block ID string to coordinates
-
-    Args:
-        block_id: Block ID in format "ix#iy"
-
-    Returns:
-        tuple: (ix, iy) coordinates
+    Return the coordinates (x, y) from any longitude and latitude (lon: [-180,180] or [0,360), lat: [-90,90] or [0,360)).
+    Note: The argument order is (lat, lon), but xy_from_lonlat is (lon, lat).
     """
-    ix, iy = block_id.split("#")
-    return int(ix), int(iy)
+    x, y = xy_from_lonlat(longitude, latitude)
+    return x, y
 
 
-def _create_block_model(block_indb: BlockInDB) -> BlockModel:
+def get_a_block(x: int, y: int, db_obj: Mongo) -> BlockModel:
     """
-    根據數據庫中的塊模型創建完整的 BlockModel
-
-    這是一個內部輔助函數，用於統一創建 BlockModel 的邏輯
-
-    Args:
-        block_indb: 數據庫中的塊模型
-
-    Returns:
-        BlockModel: 完整的塊模型，包含經緯度和顯示名稱
+    Build a BlockModel from the index.
     """
-    # 將 Pydantic 模型轉換為字典（如果尚未轉換）
-    if not isinstance(block_indb, dict):
-        block_data = block_indb.model_dump()
-    else:
-        block_data = block_indb
+    if not (0 <= x < X_MAX and 0 <= y < Y_MAX):
+        raise ValueError("x or y outside the legal index range.")
 
-    ix = block_data['ix']
-    iy = block_data['iy']
+    _db = db_obj.connect_to_mongodb()
+    _db_block = _db.hot_blocks.find_one({"x": x, "y": y})
 
-    # 計算經緯度範圍
-    lon_min = index_to_coord(ix)
-    lon_max = index_to_coord(ix + 1)
-    lat_min = index_to_coord(iy)
-    lat_max = index_to_coord(iy + 1)
-
-    # 創建並返回 BlockModel
-    return BlockModel(
-        ix=ix,
-        iy=iy,
-        create_time=block_data.get('create_time', datetime.now(timezone.utc)),
-        metadata=block_data['metadata'],
-        lon=(lon_min, lon_max),
-        lat=(lat_min, lat_max),
-        block_id=to_block_id(ix, iy),
-        visible_name_dd=format_dd(lat_min, lon_min),  # ← 這裡用小數度數格式
-        visible_name_dms=format_dms(lat_min, lon_min),  # ← 這裡用度分秒格式
-    )
+    return BlockModel()
 
 
-async def get_block(block_id: str) -> BlockModel:
+def get_blocks_in_range(point_a: tuple[int, int], point_b: tuple[int, int], db_obj) -> List[BlockModel]:
     """
-    Get the block with the specified ID
-
-    Calculate the corresponding latitude and longitude range and return the BlockModel
-
-    Args:
-            block_id: Block ID in the format "ix#iy"
-
-    Returns:
-            BlockModel: The block model
+    Take the BlockModel list according to the index rectangle range (x1,y1) ~ (x2,y2).
+    The order of point_a, point_b will be automatically corrected.
     """
-    ix, iy = to_block_index(block_id)
 
-    # 從數據庫查詢區塊
-    block_indb = await BlockRepository().get_block(ix=ix, iy=iy)
+    x1, y1 = point_a
+    x2, y2 = point_b
 
-    # 如果不存在，創建一個預設區塊
-    if block_indb is None:
-        block_indb = BlockInDB(ix=ix, iy=iy, metadata=None)
+    # 自動排序，確保 x1<=x2, y1<=y2
+    x_min, x_max = sorted((x1, x2))
+    y_min, y_max = sorted((y1, y2))
 
-    # 使用共享邏輯創建 BlockModel
-    return _create_block_model(block_indb)
+    if not (0 <= x_min < X_MAX and 0 <= x_max < X_MAX and 0 <= y_min < Y_MAX and 0 <= y_max < Y_MAX):
+        raise ValueError("x or y outside the legal index range.")
+
+    _db = db_obj.connect_to_mongodb()
+
+    # 從資料庫找出範圍內的已存在方塊
+    cursor = _db.hot_blocks.find({
+        "x": {"$gte": x_min, "$lte": x_max},
+        "y": {"$gte": y_min, "$lte": y_max}
+    })
+
+    results: List[BlockModel] = []
+    existing = {(doc["x"], doc["y"]): doc for doc in cursor}
+
+    # 保證矩形範圍內的每個格子都有 BlockModel，沒資料庫紀錄的也生成空的
+    for y in range(y_min, y_max + 1):
+        for x in range(x_min, x_max + 1):
+            if (x, y) in existing:
+                doc = existing[(x, y)]
+                bm = BlockModel(
+                    x=doc["x"],
+                    y=doc["y"],
+                    create_time=doc.get("create_time", datetime.now(timezone.utc)),
+                    metadata=doc.get("metadata"),
+                )
+            else:
+                bm = BlockModel(
+                    x=x,
+                    y=y,
+                    create_time=datetime.now(timezone.utc),
+                )
+            results.append(bm)
+
+    return results
 
 
-async def get_blocks_in_range(min_ix: int, min_iy: int, max_ix: int, max_iy: int) -> List[BlockModel]:
+def find_blocks_in_area(west: float, north: float, east: float, south: float, margin: float = 1.0) -> List[BlockModel]:
     """
-    Get all blocks within the specified area
-
-    This is an optimized batch query method that fetches multiple blocks directly from the database, reducing network requests
-
-    Args:
-            min_ix: Minimum X coordinate index
-            min_iy: Minimum Y-coordinate index
-            max_ix: Maximum X-coordinate index
-            max_iy: Maximum Y-coordinate index
-
-    Returns:
-            List[BlockModel]: A list of blocks in the region
+    経緯矩形から格集合を取得（半開：lon∈[west,east)、lat∈(south,north]）。
+    - 入力は lon∈[-180,180] or [0,360)、lat∈[-90,90] or [0,360)
+    - 国際日付変更線跨ぎは自動分割
+    - margin: 浮動小数点。>0 の場合は四辺を外に拡張、<0 の場合は内側に縮小（単位:度）。
+    返値は (y,x) スキャン順の BlockModel リスト。
     """
-    blocks_in_db = await BlockRepository().get_blocks_in_area(min_ix, min_iy, max_ix, max_iy)
-    blocks_dict = {(block.ix, block.iy): block for block in blocks_in_db}
+    EPS = 1e-12
 
-    result = []
+    # --- apply margin ---
+    west -= margin
+    east += margin
+    north += margin
+    south -= margin
 
-    for ix in range(min_ix, max_ix + 1):
-        for iy in range(min_iy, max_iy + 1):
-            block_indb = blocks_dict.get((ix, iy))
+    # 緯度を地理実値 [-90,90] に正規化
+    def _lat_to_real(lat_any: float) -> float:
+        if -90.0 <= lat_any <= 90.0:
+            return lat_any
+        lat360 = norm_lon360(lat_any)
+        real = lat360 / 2.0 - 90.0
+        return max(-90.0, min(90.0, real))
 
-            if block_indb is None:
-                block_indb = BlockInDB(ix=ix, iy=iy, metadata=None)
+    # 経度 [0,360)
+    w = norm_lon360(west)
+    e = norm_lon360(east)
 
-            result.append(_create_block_model(block_indb))
+    # 緯度実値
+    n_real = _lat_to_real(north)
+    s_real = _lat_to_real(south)
+    if n_real < s_real:
+        n_real, s_real = s_real, n_real
+    n_real = min(90.0, max(-90.0, n_real))
+    s_real = min(90.0, max(-90.0, s_real))
+    if n_real <= s_real:
+        return []
 
-    return result
+    # y 範囲
+    y_start = floor((90.0 - n_real) / STEP)
+    y_start = max(0, min(Y_MAX - 1, y_start))
+    y_end = floor((90.0 - (s_real + EPS)) / STEP)
+    y_end = max(0, min(Y_MAX - 1, y_end))
+    if y_start > y_end:
+        return []
+
+    # x 範囲
+    def _x_ranges(w0: float, e0: float) -> List[tuple[int, int]]:
+        if w0 == e0:
+            return [(0, X_MAX - 1)]
+        if w0 < e0:
+            xs = floor(w0 / STEP)
+            xe = floor((e0 - EPS) / STEP)
+            xs = max(0, min(X_MAX - 1, xs))
+            xe = max(0, min(X_MAX - 1, xe))
+            if xs > xe:
+                return []
+            return [(xs, xe)]
+        else:
+            r1 = (floor(w0 / STEP), X_MAX - 1)
+            r2 = (0, floor((e0 - EPS) / STEP))
+            r1 = (max(0, min(X_MAX - 1, r1[0])), max(0, min(X_MAX - 1, r1[1])))
+            r2 = (max(0, min(X_MAX - 1, r2[0])), max(0, min(X_MAX - 1, r2[1])))
+            out: List[tuple[int, int]] = []
+            if r1[0] <= r1[1]:
+                out.append(r1)
+            if r2[0] <= r2[1]:
+                out.append(r2)
+            return out
+
+    xranges = _x_ranges(w, e)
+    if not xranges:
+        return []
+
+    # 掃引生成
+    now = datetime.now(timezone.utc)
+    blocks: List[BlockModel] = []
+    for y in range(y_start, y_end + 1):
+        for xs, xe in xranges:
+            for x in range(xs, xe + 1):
+                blocks.append(BlockModel(x=x, y=y, create_time=now))
+    return blocks
 
 
-async def place_a_block(block_id: str, metadata: BlockMetadata):
-    """Write metadata to a block and save to database
-
-    Args:
-        block_id: Block ID in format "ix#iy"
-        metadata: Block metadata to save
-
-    Returns:
-        BlockModel: Updated block
+def place_a_block(latitude: float, longitude: float, metadata: dict[str, Any] | None = None) -> BlockModel:
     """
-    ix, iy = to_block_index(block_id)
-
-    block_indb = await BlockRepository().get_block(ix=ix, iy=iy)
-
-    if block_indb is None:
-        block_indb = BlockInDB(ix=ix, iy=iy, metadata=metadata)
-        await BlockRepository().create_block(block_indb)
-    else:
-        await BlockRepository().update_block_metadata(ix, iy, metadata)
-
-    # 使用更新的 get_block 方法
-    return await get_block(block_id)
-
-
-async def test_blocks():
-    """Test function to demonstrate block operations"""
-    print(
-        await place_a_block(to_block_id(1, 1), BlockMetadata(author="test", color=f"#{random.randint(0, 0xFFFFFF):06x}"
-                                                             ))
-    )
-    print(await get_block(to_block_id(1, 1)))
-
-
-if __name__ == '__main__':
-    import asyncio
-
-    asyncio.run(test_blocks())
+    任意点をその所属格に割り当てて BlockModel を生成。metadata は BlockMetadata にマッピング。
+    """
+    x, y = find_block_xy(latitude, longitude)
+    now = datetime.now(timezone.utc)
+    if metadata:
+        try:
+            md = BlockMetadata(**metadata)
+            return BlockModel(x=x, y=y, metadata=md, create_time=now)
+        except Exception:
+            # 構造が合わない場合はそのまま Any として保持
+            return BlockModel(x=x, y=y, metadata=metadata, create_time=now)
+    return BlockModel(x=x, y=y, create_time=now)
