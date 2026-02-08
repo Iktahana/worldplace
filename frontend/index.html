@@ -16,7 +16,7 @@
 <script>
 // ====== 配置 ======
 const BACKEND_URI = "http://localhost:8000";
-let CONFIG = { STEP: 100, BLOCKS_MAXIMUM: 1000000, allowed_colors: [] }; // STEP: 米制長度
+let CONFIG = { STEP: 100, BLOCKS_MAXIMUM: 1000000, allowed_colors: [] };
 let map;
 
 // ====== API ======
@@ -27,9 +27,8 @@ async function loadConfig(){
     CONFIG = await res.json();
     CONFIG.STEP = Number(CONFIG.STEP) || 100;
     CONFIG.BLOCKS_MAXIMUM = Number(CONFIG.BLOCKS_MAXIMUM) || 1000000;
-    // 如果 STEP 小於 1，認為是度數，轉換為米 (1度 ≈ 111000米)
     if(CONFIG.STEP < 1){
-      CONFIG.STEP = CONFIG.STEP * 111000;
+      CONFIG.STEP = CONFIG.STEP * 111000; // 度數轉換成米
     }
     console.log("配置已載入:", CONFIG);
   } catch(err){
@@ -37,59 +36,42 @@ async function loadConfig(){
   }
 }
 
-// ====== WebMercator 轉換 ======
-function lngLatToMeters(lng, lat){
-  const x = lng * 20037508.34 / 180;
-  let y = Math.log(Math.tan((90+lat) * Math.PI/360)) / (Math.PI/180);
-  y = y * 20037508.34 / 180;
-  return {x,y};
-}
-function metersToLngLat(x, y){
-  const lng = (x / 20037508.34) * 180;
-  let lat = (y / 20037508.34) * 180;
-  lat = 180/Math.PI * (2*Math.atan(Math.exp(lat * Math.PI/180)) - Math.PI/2);
-  return {lng,lat};
-}
+async function apiBlocksList(west, north, east, south){
+  const params = new URLSearchParams({ west, north, east, south });
+  const url = `${BACKEND_URI}/block/area/blocks_list?${params.toString()}`;
+  console.log("請求 URL:", url);
 
-// ====== 工具：生成正方格子 ======
-function generateGrid(bounds, stepMeters){
-  const features = [];
-  const sw = lngLatToMeters(bounds.getWest(), bounds.getSouth());
-  const ne = lngLatToMeters(bounds.getEast(), bounds.getNorth());
-
-  const nx = Math.ceil((ne.x - sw.x) / stepMeters);
-  const ny = Math.ceil((ne.y - sw.y) / stepMeters);
-  const maxCells = Math.floor((CONFIG.BLOCKS_MAXIMUM || 1000000) / 2);
-
-  if(nx * ny > maxCells){
-    console.warn(`格子數超過上限(${maxCells})，停止繪製`);
-    return { type:"FeatureCollection", features: [] };
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 5000); // 5 秒超時
+  try {
+    const res = await fetch(url, { signal: controller.signal });
+    if(!res.ok) throw new Error("blocks_list http error " + res.status);
+    return res.json();
+  } finally {
+    clearTimeout(timeoutId);
   }
+}
 
-  for(let x = sw.x; x < ne.x; x += stepMeters){
-    for(let y = sw.y; y < ne.y; y += stepMeters){
-      const p1 = metersToLngLat(x, y);
-      const p2 = metersToLngLat(x, y + stepMeters);
-      const p3 = metersToLngLat(x + stepMeters, y + stepMeters);
-      const p4 = metersToLngLat(x + stepMeters, y);
-      const poly = {
-        type: "Feature",
-        properties: {},
-        geometry: {
-          type: "Polygon",
-          coordinates: [[
-            [p1.lng, p1.lat],
-            [p2.lng, p2.lat],
-            [p3.lng, p3.lat],
-            [p4.lng, p4.lat],
-            [p1.lng, p1.lat]
-          ]]
-        }
-      };
-      features.push(poly);
-    }
-  }
-  return { type:"FeatureCollection", features };
+function recordsToFeatures(records){
+  return records.map(it=>{
+    const west = it.west ?? (it.lon ? it.lon[0] : null);
+    const east = it.east ?? (it.lon ? it.lon[1] : null);
+    const south = it.south ?? (it.lat ? it.lat[0] : null);
+    const north = it.north ?? (it.lat ? it.lat[1] : null);
+    const color = it.metadata?.color || null;
+
+    return {
+      type:"Feature",
+      properties:{ color },
+      geometry:{ type:"Polygon", coordinates:[[
+        [west, south],
+        [west, north],
+        [east, north],
+        [east, south],
+        [west, south]
+      ]]}
+    };
+  });
 }
 
 // ====== 地圖初始化 ======
@@ -122,11 +104,15 @@ function init(){
   });
 }
 
-function updateGrid(){
+async function updateGrid(){
   const bounds = map.getBounds();
-  const stepMeters = CONFIG.STEP || 100;
-  const gridFC = generateGrid(bounds, stepMeters);
-  map.getSource("grid-cells").setData(gridFC);
+  try {
+    const records = await apiBlocksList(bounds.getWest(), bounds.getNorth(), bounds.getEast(), bounds.getSouth());
+    const features = recordsToFeatures(records);
+    map.getSource("grid-cells").setData({ type:"FeatureCollection", features });
+  } catch(err){
+    console.error("載入 blocks_list 失敗", err);
+  }
 }
 
 // ====== 啟動 ======

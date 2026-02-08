@@ -23,7 +23,7 @@ def get_block(
     block_x, block_y = block.find_block_xy(latitude, longitude)
     return block.get_a_block(x=block_x, y=block_y, db_obj=db)
 
-@router.get("/blocks_list", response_model=list[BlockModel], summary="Get block info list by Earth coordinates.")
+@router.get("/area/blocks_list", response_model=list[BlockModel], summary="Get block info list by Earth coordinates.")
 def get_blocks_in_area(
         west: float, north: float, east: float, south: float
 ):
